@@ -1,4 +1,4 @@
-import { parseSpeakerbusJson } from "./parser.js";
+import { parseSpeakerbusJson, parseTraderGroupJson } from "./parser.js";
 import { executeTestCall } from "./acs.js";
 import { downloadPdfReport } from "./report.js";
 
@@ -15,6 +15,7 @@ let abortCtrl = null;
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const userDisplay = (u) => u.name === u.logon ? u.name : `${u.name} (${u.logon})`;
 
 function log(msg) {
   const el = $("log");
@@ -63,7 +64,10 @@ $("jsonFile").onchange = async (e) => {
   if (!file) return;
   try {
     const raw = JSON.parse(await file.text());
-    groups = parseSpeakerbusJson(Array.isArray(raw) ? raw : [raw]);
+    const rows = Array.isArray(raw) ? raw : [raw];
+    groups = rows.some(row => Object.hasOwn(row, "Extension / DID"))
+      ? parseTraderGroupJson(rows)
+      : parseSpeakerbusJson(rows);
     saveState();
     populateGroups();
     log(`Imported ${groups.length} group(s) from ${file.name}.`);
@@ -104,7 +108,7 @@ $("selUser").onchange = renderTable;
 function populateUsers() {
   const g = groups.at($("selGroup").value);
   if (!g) return;
-  $("selUser").innerHTML = g.users.map((u, i) => `<option value="${i}">${u.name} (${u.logon})</option>`).join("");
+  $("selUser").innerHTML = g.users.map((u, i) => `<option value="${i}">${userDisplay(u)}</option>`).join("");
   renderTable();
 }
 
@@ -115,8 +119,8 @@ function renderTable() {
   if (!u) return;
 
   $("userMeta").innerHTML = u.personalDdi
-    ? `<strong>${u.name}</strong> (${u.logon}) • Deduced Personal DDI: <strong>${u.personalDdi}</strong> (${u.personalLabel}) • Total PBX Appearances: <strong>${u.lines.length}</strong>`
-    : `<strong>${u.name}</strong> (${u.logon}) • <span style="color:#dc2626;font-weight:600">⚠ ${u.ddiWarning}</span>`;
+    ? `<strong>${userDisplay(u)}</strong> • Deduced Personal DDI: <strong>${u.personalDdi}</strong> (${u.personalLabel}) • Total PBX Appearances: <strong>${u.lines.length}</strong>`
+    : `<strong>${userDisplay(u)}</strong> • <span style="color:#dc2626;font-weight:600">⚠ ${u.ddiWarning}</span>`;
 
   const tbody = $("linesBody");
   tbody.innerHTML = "";

@@ -29,6 +29,66 @@ function matchScore(userFullName, labelName, ext, address) {
   return score;
 }
 
+export function parseTraderGroupJson(rows) {
+  const groupsMap = new Map();
+  const placeholders = new Map();
+  const usersByGroup = new Map();
+
+  for (const [index, row] of rows.entries()) {
+    const number = String(row["Extension / DID"] ?? "").replace(/\D/g, "");
+    if (!number) throw new Error(`Row ${index + 1}: Extension / DID is required`);
+
+    const logon = String(row["Associated Username"] ?? "").trim();
+    const name = String(row["Associated Actual Name"] ?? "").trim();
+    const label = String(row["Button Label"] ?? "").trim();
+    const groupNames = [...new Set(String(row["Trader Group(s)"] ?? "")
+      .split("/").map(s => s.trim()).filter(Boolean))];
+    if (!groupNames.length) groupNames.push("Unassigned Group");
+    if (logon && !name) throw new Error(`Row ${index + 1}: Associated Actual Name is required for ${logon}`);
+
+    for (const groupName of logon ? groupNames.slice(0, 1) : groupNames) {
+      if (!groupsMap.has(groupName)) {
+        groupsMap.set(groupName, { name: groupName, users: [] });
+        usersByGroup.set(groupName, new Map());
+      }
+      const group = groupsMap.get(groupName);
+      if (!logon) {
+        if (!placeholders.has(groupName)) {
+          const user = {
+            logon: "Any User", name: "Any User", group: groupName,
+            personalDdi: null, personalLabel: null,
+            ddiWarning: "Personal DDI is not available for a group placeholder",
+            lines: [], uc2History: []
+          };
+          placeholders.set(groupName, user);
+          group.users.push(user);
+        }
+        const user = placeholders.get(groupName);
+        if (!user.lines.some(line => line.number === number)) {
+          user.lines.push({
+            id: `Any User_${number}`, number, label: label || number,
+            status: "pending", callId: "", timestamp: "", outcomeNote: ""
+          });
+        }
+      } else {
+        const users = usersByGroup.get(groupName);
+        if (!users.has(logon)) {
+          const user = {
+            logon, name, group: groupName, personalDdi: number,
+            personalLabel: label || number, ddiWarning: null, lines: [], uc2History: []
+          };
+          users.set(logon, user);
+          group.users.push(user);
+        } else if (users.get(logon).personalDdi !== number) {
+          throw new Error(`Row ${index + 1}: Multiple personal DDIs for ${logon} in ${groupName}`);
+        }
+      }
+    }
+  }
+
+  return Array.from(groupsMap.values());
+}
+
 export function parseSpeakerbusJson(rows) {
   const groupsMap = new Map();
   const usersByLogon = new Map();
