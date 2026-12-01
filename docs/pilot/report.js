@@ -17,7 +17,7 @@ export function downloadPdfReport(groups) {
 
         rows.push([
           g.name,
-          `${u.name} (${u.logon})`,
+          u.name === u.logon ? u.name : `${u.name} (${u.logon})`,
           `Line: ${l.label}`,
           l.number,
           l.status.toUpperCase(),
@@ -30,7 +30,7 @@ export function downloadPdfReport(groups) {
       for (const h of (u.uc2History || [])) {
         rows.push([
           g.name,
-          `${u.name} (${u.logon})`,
+          u.name === u.logon ? u.name : `${u.name} (${u.logon})`,
           `UC2 Personal DDI #${h.attempt}`,
           u.personalDdi || "-",
           h.status.toUpperCase(),
