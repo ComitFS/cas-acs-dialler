@@ -1,11 +1,12 @@
 import { parseSpeakerbusJson, parseTraderGroupJson } from "./parser.js";
 import { executeTestCall } from "./acs.js";
 import { downloadPdfReport } from "./report.js";
+import { runCallQueue } from "./scheduler.js";
 
 const CFG_IDS = [
   "acsConnStr", "cognitiveEndpoint", "callerMode", "teamsRaOid",
   "sourcePhone", "countryPrefix", "ringTimeout", "playHold",
-  "cooldownSec", "ttsVoice", "ttsMessage"
+  "cooldownSec", "maxConcurrentCalls", "ttsVoice", "ttsMessage"
 ];
 const STORAGE_DATA_KEY = "ipc_migration_groups_v1";
 
@@ -14,7 +15,6 @@ let activeTab = "uc1";
 let abortCtrl = null;
 
 const $ = (id) => document.getElementById(id);
-const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const userDisplay = (u) => u.name === u.logon ? u.name : `${u.name} (${u.logon})`;
 
 function log(msg) {
@@ -34,6 +34,7 @@ function getCfg() {
     ringTimeout: Number($("ringTimeout").value) || 25,
     playHold: Number($("playHold").value) || 8,
     cooldownSec: Number($("cooldownSec").value) || 6,
+    maxConcurrentCalls: Number($("maxConcurrentCalls").value),
     ttsVoice: $("ttsVoice").value.trim(),
     ttsMessage: $("ttsMessage").value.trim()
   };
@@ -64,6 +65,7 @@ $("jsonFile").onchange = async (e) => {
   if (!file) return;
   try {
     const raw = JSON.parse(await file.text());
+    if (abortCtrl) return log("Cannot import while a test is running.");
     const rows = Array.isArray(raw) ? raw : [raw];
     groups = rows.some(row => Object.hasOwn(row, "Extension / DID"))
       ? parseTraderGroupJson(rows)
@@ -77,6 +79,7 @@ $("jsonFile").onchange = async (e) => {
 };
 
 $("btnReset").onclick = () => {
+  if (abortCtrl) return;
   if (!confirm("Clear all imported JSON data and test results from this PC?")) return;
   localStorage.removeItem(STORAGE_DATA_KEY);
   location.reload();
@@ -136,6 +139,7 @@ function renderTable() {
         <td><input type="text" value="${line.outcomeNote || ""}" placeholder="e.g. Both handsets + speaker OK" /></td>
         <td><button class="btn btn-primary btn-sm">Dial</button></td>`;
       tr.querySelector("input").onchange = (e) => { line.outcomeNote = e.target.value; saveState(); };
+      tr.querySelector("button").disabled = !!abortCtrl;
       tr.querySelector("button").onclick = () => runLines([line]);
       tbody.appendChild(tr);
     });
@@ -182,22 +186,38 @@ function updateKpis() {
 
 function setRunning(running) {
   abortCtrl = running ? new AbortController() : null;
-  ["btnRunUser", "btnRunGroup", "btnRunUc2"].forEach(id => $(id).disabled = running);
+  ["btnRunUser", "btnRunGroup", "btnRunUc2", "jsonFile", "btnReset"].forEach(id => $(id).disabled = running);
   ["btnStop", "btnStop2"].forEach(id => $(id).disabled = !running);
+  renderTable();
 }
 
-$("btnStop").onclick = $("btnStop2").onclick = () => { abortCtrl?.abort(); log("Stopping after current action..."); };
+$("btnStop").onclick = $("btnStop2").onclick = () => { abortCtrl?.abort(); log("Stopping: no new calls will be started."); };
+
+async function runBatch(items, runCall) {
+  if (abortCtrl) return;
+  const cfg = getCfg();
+  if (!Number.isInteger(cfg.maxConcurrentCalls) || cfg.maxConcurrentCalls < 1 || cfg.maxConcurrentCalls > 50) {
+    log("Maximum concurrent calls must be a whole number between 1 and 50.");
+    return;
+  }
+  setRunning(true);
+  const controller = abortCtrl;
+  try {
+    await runCallQueue(items, cfg.maxConcurrentCalls, cfg.cooldownSec * 1000, controller,
+      (item, index) => runCall(item, index, cfg, controller));
+  } catch (err) {
+    log(`Test stopped: ${err.message}`);
+  } finally {
+    setRunning(false);
+  }
+}
 
 async function runLines(lineList) {
-  const cfg = getCfg();
-  setRunning(true);
-  for (let i = 0; i < lineList.length; i++) {
-    if (abortCtrl.signal.aborted) break;
-    const line = lineList.at(i);
+  await runBatch(lineList, async (line, index, cfg, controller) => {
     line.status = "calling";
     renderTable();
 
-    const res = await executeTestCall(cfg, line.number, log, abortCtrl.signal);
+    const res = await executeTestCall(cfg, line.number, msg => log(`[${line.number} #${index + 1}] ${msg}`), controller.signal);
     line.status = res.status;
     line.callId = res.callId;
     line.timestamp = new Date().toLocaleTimeString();
@@ -205,11 +225,8 @@ async function runLines(lineList) {
     saveState();
     renderTable();
 
-    if (i < lineList.length - 1 && !abortCtrl.signal.aborted) {
-      await sleep(cfg.cooldownSec * 1000);
-    }
-  }
-  setRunning(false);
+    if (res.fatal) throw new Error(res.detail);
+  });
 }
 
 $("btnRunUser").onclick = () => {
@@ -226,28 +243,21 @@ $("btnRunUc2").onclick = async () => {
   const u = groups.at($("selGroup").value)?.users.at($("selUser").value);
   if (!u?.personalDdi) return log("Cannot run Use Case 2: No matched Personal DDI for this user.");
   const count = Number($("uc2Count").value) || 3;
-  const cfg = getCfg();
   u.uc2History = u.uc2History || [];
-  setRunning(true);
-
-  for (let i = 1; i <= count; i++) {
-    if (abortCtrl.signal.aborted) break;
-    log(`UC2 Call ${i} of ${count} to ${u.name}'s Personal DDI (${u.personalDdi})...`);
-    const res = await executeTestCall(cfg, u.personalDdi, log, abortCtrl.signal);
-    u.uc2History.push({
+  await runBatch(Array.from({ length: count }, (_, i) => i + 1), async (_item, _index, cfg, controller) => {
+    const item = {
       attempt: u.uc2History.length + 1,
-      status: res.status,
-      callId: res.callId,
-      timestamp: new Date().toLocaleTimeString(),
-      outcomeNote: res.detail
-    });
+      status: "calling", callId: "", timestamp: "", outcomeNote: ""
+    };
+    u.uc2History.push(item);
+    renderTable();
+    const res = await executeTestCall(cfg, u.personalDdi, msg => log(`[UC2 #${item.attempt} ${u.personalDdi}] ${msg}`), controller.signal);
+    item.status = res.status;
+    item.callId = res.callId;
+    item.timestamp = new Date().toLocaleTimeString();
+    if (!item.outcomeNote) item.outcomeNote = res.detail;
     saveState();
     renderTable();
-
-    if (i < count && !abortCtrl.signal.aborted) {
-      log(`Waiting ${cfg.cooldownSec}s cooldown before next handset/speaker test call...`);
-      await sleep(cfg.cooldownSec * 1000);
-    }
-  }
-  setRunning(false);
+    if (res.fatal) throw new Error(res.detail);
+  });
 };
