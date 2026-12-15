@@ -36,7 +36,8 @@ export async function acsRequest(cfg, method, pathAndQuery, bodyObj) {
       return text ? JSON.parse(text) : {};
     } catch (err) {
       const isTransient = !err.status || err.status === 429 || err.status >= 500;
-      if (attempt === 1 && isTransient) {
+      const isCreateCall = method === "POST" && pathAndQuery.startsWith("/calling/callConnections?");
+      if (attempt === 1 && isTransient && !isCreateCall) {
         await sleep(1500);
         continue;
       }
@@ -71,6 +72,7 @@ export async function executeTestCall(cfg, rawTargetNumber, onLog, abortSignal) 
     onLog(`Dialling ${targetE164} via ${isTpe ? "Teams TPE" : "ACS PSTN"}...`);
     const created = await acsRequest(cfg, "POST", `/calling/callConnections?api-version=${API_VERSION}`, payload);
     callId = created.callConnectionId;
+    if (!callId) throw new Error("ACS did not return a call connection ID");
     onLog(`Queued (ID: ${callId}). Waiting up to ${cfg.ringTimeout}s for answer...`);
 
     const deadline = Date.now() + cfg.ringTimeout * 1000;
@@ -79,6 +81,7 @@ export async function executeTestCall(cfg, rawTargetNumber, onLog, abortSignal) 
     while (Date.now() < deadline) {
       if (abortSignal?.aborted) break;
       await sleep(2500);
+      if (abortSignal?.aborted) break;
       try {
         const info = await acsRequest(cfg, "GET", `/calling/callConnections/${callId}?api-version=${API_VERSION}`, null);
         if (info.callConnectionState === "connected") {
@@ -93,6 +96,10 @@ export async function executeTestCall(cfg, rawTargetNumber, onLog, abortSignal) 
     }
 
     if (!answered) {
+      if (abortSignal?.aborted) {
+        await safeTerminate(cfg, callId);
+        return { status: "failed", callId, detail: "Stopped before answer" };
+      }
       onLog(`No answer within ${cfg.ringTimeout}s. Cancelling call...`);
       await safeTerminate(cfg, callId);
       return { status: "timeout", callId, detail: `No answer (${cfg.ringTimeout}s timeout)` };
@@ -109,8 +116,21 @@ export async function executeTestCall(cfg, rawTargetNumber, onLog, abortSignal) 
     onLog(`Call completed & hung up.`);
     return { status: "answered", callId, detail: "Answered + TTS Played" };
   } catch (err) {
-    if (callId) await safeTerminate(cfg, callId);
+    if (callId) {
+      try {
+        await safeTerminate(cfg, callId);
+      } catch (terminationError) {
+        const detail = `Could not terminate call ${callId}: ${terminationError.message}`;
+        onLog(detail);
+        return { status: "failed", callId, detail, fatal: true };
+      }
+    }
     onLog(`Call error: ${err.message}`);
+    if (!callId && (!err.status || err.status >= 500)) {
+      const detail = `Call creation outcome unknown; check ACS for an active call. ${err.message}`;
+      onLog(detail);
+      return { status: "failed", callId, detail, fatal: true };
+    }
     return { status: "failed", callId, detail: err.message.slice(0, 80) };
   }
 }
@@ -118,7 +138,7 @@ export async function executeTestCall(cfg, rawTargetNumber, onLog, abortSignal) 
 async function safeTerminate(cfg, callId) {
   try {
     await acsRequest(cfg, "POST", `/calling/callConnections/${callId}:terminate?api-version=${API_VERSION}`, null);
-  } catch (_) {
-    // Ignore 404 if far-end already hung up
+  } catch (err) {
+    if (err.status !== 404) throw err;
   }
 }
