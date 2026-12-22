@@ -1,7 +1,44 @@
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseSpeakerbusJson, parseTraderGroupJson } from "./parser.js";
+import { parseImportJson, parseSpeakerbusJson, parseTraderGroupJson } from "./parser.js";
+
+test("imports waves independently using their users arrays", () => {
+  const row = {
+    "Extension / DID": "2122141287", "CLI": "2122141287", "Phase": "Wave2",
+    "Associated Actual Name": "Ahmer Khan", "Associated Username": "k087357",
+    "Trader Group(s)": "1002 FXTrading Non-Dollar", "Button Label": "Khan A 1287"
+  };
+  const waves = parseImportJson({
+    view: "checked",
+    waves: {
+      "Wave 2": { phase: "Wave2", users: [row] },
+      "Wave 3": { phase: "Wave3", users: [{ ...row, "Extension / DID": "3322040576" }] },
+      "Empty": { users: [] }
+    }
+  });
+  assert.deepEqual(waves.map(w => w.name), ["Wave 2", "Wave 3", "Empty"]);
+  assert.equal(waves[0].groups[0].users[0].personalDdi, "2122141287");
+  assert.equal(waves[1].groups[0].users[0].personalDdi, "3322040576");
+  assert.deepEqual(waves[2].groups, []);
+});
+
+test("rejects malformed waves and reports the wave containing an invalid row", () => {
+  assert.throws(() => parseImportJson({ waves: [] }), /Waves must be an object/);
+  assert.throws(() => parseImportJson({ waves: {} }), /No waves found/);
+  assert.throws(() => parseImportJson({ waves: { Bad: {} } }), /Wave Bad: users must be an array/);
+  assert.throws(() => parseImportJson({ waves: { Bad: { users: [{ "Extension / DID": "" }] } } }),
+    /Wave Bad: Row 1: Extension \/ DID is required/);
+});
+
+test("imports flat arrays and single records under All Users", () => {
+  const row = { "Extension / DID": "123", "Trader Group(s)": "A" };
+  for (const raw of [[row], row]) {
+    const [wave] = parseImportJson(raw);
+    assert.equal(wave.name, "All Users");
+    assert.equal(wave.groups[0].users[0].lines[0].number, "123");
+  }
+});
 
 test("imports the trader group fixture as group lines and a personal DDI", async () => {
   const rows = JSON.parse(await readFile(new URL("./test2.json", import.meta.url), "utf8"));

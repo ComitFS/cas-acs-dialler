@@ -1,4 +1,4 @@
-import { parseSpeakerbusJson, parseTraderGroupJson } from "./parser.js";
+import { parseImportJson } from "./parser.js";
 import { executeTestCall } from "./acs.js";
 import { downloadPdfReport } from "./report.js";
 import { runCallQueue } from "./scheduler.js";
@@ -11,6 +11,8 @@ const CFG_IDS = [
 const STORAGE_DATA_KEY = "ipc_migration_groups_v1";
 
 let groups = [];
+let waves = [];
+let selectedWave = 0;
 let activeTab = "uc1";
 let abortCtrl = null;
 
@@ -41,7 +43,7 @@ function getCfg() {
 }
 
 function saveState() {
-  localStorage.setItem(STORAGE_DATA_KEY, JSON.stringify(groups));
+  localStorage.setItem(STORAGE_DATA_KEY, JSON.stringify({ waves, selectedWave }));
   updateKpis();
 }
 
@@ -54,8 +56,10 @@ window.addEventListener("DOMContentLoaded", () => {
 
   const savedGroups = localStorage.getItem(STORAGE_DATA_KEY);
   if (savedGroups) {
-    groups = JSON.parse(savedGroups);
-    populateGroups();
+    const saved = JSON.parse(savedGroups);
+    waves = Array.isArray(saved) ? [{ name: "All Users", groups: saved }] : saved.waves;
+    selectedWave = Array.isArray(saved) ? 0 : saved.selectedWave;
+    populateWaves();
     log("Resumed saved migration test session from localStorage.");
   }
 });
@@ -66,13 +70,11 @@ $("jsonFile").onchange = async (e) => {
   try {
     const raw = JSON.parse(await file.text());
     if (abortCtrl) return log("Cannot import while a test is running.");
-    const rows = Array.isArray(raw) ? raw : [raw];
-    groups = rows.some(row => Object.hasOwn(row, "Extension / DID"))
-      ? parseTraderGroupJson(rows)
-      : parseSpeakerbusJson(rows);
+    waves = parseImportJson(raw);
+    selectedWave = 0;
+    populateWaves();
     saveState();
-    populateGroups();
-    log(`Imported ${groups.length} group(s) from ${file.name}.`);
+    log(`Imported ${waves.length} wave(s) from ${file.name}.`);
   } catch (err) {
     log(`JSON Import Error: ${err.message}`);
   }
@@ -99,6 +101,22 @@ function switchTab(tab) {
   renderTable();
 }
 
+function populateWaves() {
+  const select = $("selWave");
+  select.replaceChildren();
+  waves.forEach((wave, i) => select.add(new Option(wave.name, i)));
+  select.value = String(selectedWave);
+  groups = waves[selectedWave]?.groups || [];
+  populateGroups();
+}
+
+$("selWave").onchange = (e) => {
+  selectedWave = Number(e.target.value);
+  groups = waves[selectedWave].groups;
+  populateGroups();
+  saveState();
+};
+
 function populateGroups() {
   $("btnPdf").disabled = groups.length === 0;
   $("selGroup").innerHTML = groups.map((g, i) => `<option value="${i}">${g.name} (${g.users.length} users)</option>`).join("");
@@ -110,8 +128,7 @@ $("selUser").onchange = renderTable;
 
 function populateUsers() {
   const g = groups.at($("selGroup").value);
-  if (!g) return;
-  $("selUser").innerHTML = g.users.map((u, i) => `<option value="${i}">${userDisplay(u)}</option>`).join("");
+  $("selUser").innerHTML = (g?.users || []).map((u, i) => `<option value="${i}">${userDisplay(u)}</option>`).join("");
   renderTable();
 }
 
@@ -119,7 +136,11 @@ function renderTable() {
   const g = groups.at($("selGroup").value);
   const u = g?.users.at($("selUser").value);
   updateKpis();
-  if (!u) return;
+  if (!u) {
+    $("userMeta").textContent = "No users in the selected wave.";
+    $("linesBody").replaceChildren();
+    return;
+  }
 
   $("userMeta").innerHTML = u.personalDdi
     ? `<strong>${userDisplay(u)}</strong> • Deduced Personal DDI: <strong>${u.personalDdi}</strong> (${u.personalLabel}) • Total PBX Appearances: <strong>${u.lines.length}</strong>`
@@ -186,7 +207,7 @@ function updateKpis() {
 
 function setRunning(running) {
   abortCtrl = running ? new AbortController() : null;
-  ["btnRunUser", "btnRunGroup", "btnRunUc2", "jsonFile", "btnReset"].forEach(id => $(id).disabled = running);
+  ["btnRunUser", "btnRunGroup", "btnRunUc2", "jsonFile", "btnReset", "selWave"].forEach(id => $(id).disabled = running);
   ["btnStop", "btnStop2"].forEach(id => $(id).disabled = !running);
   renderTable();
 }

@@ -55,6 +55,8 @@ A zero-backend, client-side Proof of Concept (POC) hosted on GitHub Pages that p
 
 The migration tester in `docs/pilot/` can run user/group line sweeps and repeated handset tests. Set **Maximum Concurrent Calls** (1–50, default 1) before starting a test; the limit applies to both modes and is saved locally. Each slot waits for the configured cooldown after a call before starting another. Repeated handset tests may call the same number simultaneously when the limit is greater than one. Stop prevents new calls and lets active calls wind down. If call creation has an unknown outcome or termination fails, the batch stops; check ACS for an active call before restarting. Keep the page open while a test is running; the limit is per browser page, not shared across tabs or devices.
 
+Import a Speakerbus or trader group JSON export, or an object with a `waves` map whose values each contain a `users` array of records. Select a wave to work with its groups and users; metrics and PDF reports cover the selected wave. Results for all imported waves and the selection are saved locally. Existing flat imports appear under **All Users**.
+
 ---
 
 ## Roadmap
