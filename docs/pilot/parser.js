@@ -29,6 +29,37 @@ function matchScore(userFullName, labelName, ext, address) {
   return score;
 }
 
+export function parseImportJson(raw) {
+  const parseRows = rows => {
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) {
+      throw new Error("Users must be an array of records");
+    }
+    return rows.some(row => Object.hasOwn(row, "Extension / DID"))
+      ? parseTraderGroupJson(rows)
+      : parseSpeakerbusJson(rows);
+  };
+
+  if (raw && !Array.isArray(raw) && Object.hasOwn(raw, "waves")) {
+    if (!raw.waves || typeof raw.waves !== "object" || Array.isArray(raw.waves)) {
+      throw new Error("Waves must be an object containing wave records");
+    }
+    const entries = Object.entries(raw.waves);
+    if (!entries.length) throw new Error("No waves found");
+    return entries.map(([name, wave]) => {
+      if (!wave || typeof wave !== "object" || !Array.isArray(wave.users)) {
+        throw new Error(`Wave ${name}: users must be an array`);
+      }
+      try {
+        return { name, groups: parseRows(wave.users) };
+      } catch (err) {
+        throw new Error(`Wave ${name}: ${err.message}`);
+      }
+    });
+  }
+
+  return [{ name: "All Users", groups: parseRows(Array.isArray(raw) ? raw : [raw]) }];
+}
+
 export function parseTraderGroupJson(rows) {
   const groupsMap = new Map();
   const placeholders = new Map();
